@@ -73,7 +73,7 @@ try { best = Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) { best = 0
 // ゲームを最初の状態にする
 function reset() {
   player = { x: W / 2 - PLAYER_SIZE / 2, y: H - 120, vy: 0, face: 1, onGround: false };
-  platforms = [{ x: W / 2 - PLATFORM_W / 2, y: H - 60, w: PLATFORM_W }];
+  platforms = [{ x: W / 2 - PLATFORM_W / 2, y: H - 60, w: PLATFORM_W, dx: 0 }];
   topY = H - 60;
   climbed = 0;
   jumpBuffer = 0;
@@ -144,7 +144,7 @@ function update(dt) {
     p.dx = nx - p.x;
     p.x = nx;
   }
-  if (player.onGround && player.ride) player.x += player.ride.dx;
+  if (player.onGround && player.ride) player.x += player.ride.dx || 0;  // dx が無いときは 0 として扱う
 
   // ジャンプ：予約があって地面に立っていれば、上向きの速度を与える
   jumpBuffer = Math.max(0, jumpBuffer - dt);
