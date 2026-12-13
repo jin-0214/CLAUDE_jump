@@ -8,7 +8,7 @@
   html, body { margin: 0; height: 100%; background: #10131f; overflow: hidden; }
   body { display: flex; align-items: center; justify-content: center; }
   /* 縦長の画面を、ウィンドウに収まる最大サイズで表示する */
-  canvas { width: min(100vw, 100vh * 9 / 16); aspect-ratio: 9 / 16; touch-action: none; background: #1b2540; }
+  canvas { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; width: min(100vw, 100vh * 9 / 16); aspect-ratio: 9 / 16; touch-action: none; background: #1b2540; }
 </style>
 </head>
 <body>
@@ -337,8 +337,10 @@ function resetStick() { stickId = null; stickVal = 0; knobX = knobY = 0; }
 canvas.addEventListener('pointerdown', e => {
   if (mode !== 'play') { startGame(); return; }  // スタート用のタップはジャンプにしない
   const g = toGame(e);
-  if (stickId === null && Math.hypot(g.x - STICK_X, g.y - STICK_Y) < STICK_GRAB) {
-    stickId = e.pointerId;                       // スティック操作の開始
+  if (Math.hypot(g.x - STICK_X, g.y - STICK_Y) < STICK_GRAB) {
+    // スティックの場所を触ったら、前の指の状態が残っていても、新しい指を優先してスティックにする
+    stickId = e.pointerId;
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) {}  // 指が外へ出ても、この指の動きを受け取る
     moveStick(e);
   } else {
     jumpBuffer = JUMP_BUFFER;                    // それ以外のタップはジャンプ
@@ -347,6 +349,14 @@ canvas.addEventListener('pointerdown', e => {
 canvas.addEventListener('pointermove', e => { if (e.pointerId === stickId) moveStick(e); });
 window.addEventListener('pointerup', e => { if (e.pointerId === stickId) resetStick(); });
 window.addEventListener('pointercancel', e => { if (e.pointerId === stickId) resetStick(); });
+canvas.addEventListener('lostpointercapture', e => { if (e.pointerId === stickId) resetStick(); });
+// 念のための後始末：画面に指が1本もなくなったら、スティックを必ず元に戻す
+function releaseIfNoTouch(e) { if (!e.touches || e.touches.length === 0) resetStick(); }
+window.addEventListener('touchend', releaseIfNoTouch);
+window.addEventListener('touchcancel', releaseIfNoTouch);
+window.addEventListener('blur', resetStick);
+document.addEventListener('visibilitychange', resetStick);
+canvas.addEventListener('contextmenu', e => e.preventDefault());  // 長押しメニューを出さない
 window.addEventListener('keydown', e => {
   keys[e.key] = true;
   const jumpKey = e.key === ' ' || e.key === 'ArrowUp' || e.key === 'w';
