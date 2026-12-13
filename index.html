@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>ジャンプ！のぼれ！</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #10131f; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; }
+  /* 縦長の画面を、ウィンドウに収まる最大サイズで表示する */
+  canvas { height: 100vh; max-width: 100vw; aspect-ratio: 9 / 16; touch-action: none; background: #1b2540; }
+</style>
+</head>
+<body>
+<canvas id="c" width="360" height="640"></canvas>
+<script>
+// ============ 1. 設定（調整したい数値はここにまとめる） ============
+const W = 360, H = 640;              // 画面サイズ
+const GRAVITY = 1800;                // 重力（大きいほど速く落ちる）
+const JUMP_SPEED = 820;              // 着地ではね上がる強さ
+const MOVE_SPEED = 260;              // 左右の移動速度
+const PLAYER_SIZE = 30;              // キャラの大きさ
+const PLATFORM_W = 70;               // 足場の幅
+const PLATFORM_H = 12;               // 足場の厚み
+const GAP_MIN = 60;                  // 足場の間隔（最初）
+const GAP_MAX_START = 90;            // 間隔の最大（最初）
+const GAP_MAX_LIMIT = 150;           // 間隔の最大（いちばん難しいとき）。ジャンプの高さ(約187)より小さくすること
+const GAP_GROW_PER_SCORE = 0.02;     // 高さ1あたり、間隔がどれだけ広がるか
+const SCROLL_LINE = H * 0.4;         // キャラがこの高さより上に行くと画面が動く
+const SCORE_DIVIDER = 10;            // 登った距離をスコアに直す割り算
+const BEST_KEY = 'jump-best';        // ハイスコアの保存キー
+
+// ============ 2. ゲームの状態 ============
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let mode = 'title';                  // title / play / over
+let player, platforms, climbed, topY, best;
+let dir = 0;                         // 入力の向き（-1:左 0:なし 1:右）
+const keys = {};
+try { best = Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) { best = 0; }
+
+// ゲームを最初の状態にする
+function reset() {
+  player = { x: W / 2 - PLAYER_SIZE / 2, y: H - 120, vy: -JUMP_SPEED, face: 1 };
+  platforms = [{ x: W / 2 - PLATFORM_W / 2, y: H - 60, w: PLATFORM_W }];
+  topY = H - 60;
+  climbed = 0;
+  fillPlatforms();
+}
+
+// 画面の上のほうまで足場を作っておく
+function fillPlatforms() {
+  while (topY > -60) {
+    const maxGap = Math.min(GAP_MAX_LIMIT, GAP_MAX_START + climbed * GAP_GROW_PER_SCORE);
+    topY -= GAP_MIN + Math.random() * (maxGap - GAP_MIN);
+    platforms.push({ x: Math.random() * (W - PLATFORM_W), y: topY, w: PLATFORM_W });
+  }
+}
+
+function startGame() { reset(); mode = 'play'; }
+function score() { return Math.floor(climbed / SCORE_DIVIDER); }
+
+// ============ 3. 更新（dt = 前のフレームからの経過秒） ============
+function update(dt) {
+  if (mode !== 'play') return;
+  // 左右移動（キーボード or タッチ）
+  const d = dir || ((keys.ArrowRight || keys.d ? 1 : 0) - (keys.ArrowLeft || keys.a ? 1 : 0));
+  player.x += d * MOVE_SPEED * dt;
+  if (d) player.face = d;
+  // 画面の端から出たら反対側へ出てくる
+  if (player.x > W) player.x = -PLAYER_SIZE;
+  if (player.x < -PLAYER_SIZE) player.x = W;
+
+  // 落下：速度に重力を足して位置を動かす
+  const prevBottom = player.y + PLAYER_SIZE;
+  player.vy += GRAVITY * dt;
+  player.y += player.vy * dt;
+  const bottom = player.y + PLAYER_SIZE;
+
+  // 当たり判定：落ちている最中に、足場の上面をまたいだらはね返る
+  if (player.vy > 0) {
+    for (const p of platforms) {
+      const overlapX = player.x + PLAYER_SIZE > p.x && player.x < p.x + p.w;
+      if (overlapX && prevBottom <= p.y && bottom >= p.y) {
+        player.y = p.y - PLAYER_SIZE;
+        player.vy = -JUMP_SPEED;
+        break;
+      }
+    }
+  }
+
+  // スクロール：キャラが上に行きすぎたら、世界全体を下へずらす
+  if (player.y < SCROLL_LINE) {
+    const shift = SCROLL_LINE - player.y;
+    player.y += shift;
+    for (const p of platforms) p.y += shift;
+    topY += shift;
+    climbed += shift;
+  }
+  platforms = platforms.filter(p => p.y < H + 20);
+  fillPlatforms();
+
+  // 画面の下に落ちたらゲームオーバー
+  if (player.y > H) {
+    mode = 'over';
+    if (score() > best) {
+      best = score();
+      try { localStorage.setItem(BEST_KEY, String(best)); } catch (e) {}
+    }
+  }
+}
+
+// ============ 4. 描画 ============
+function text(s, x, y, size, color) {
+  ctx.fillStyle = color || '#fff';
+  ctx.font = `bold ${size}px sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.fillText(s, x, y);
+}
+
+function draw() {
+  ctx.fillStyle = '#1b2540';
+  ctx.fillRect(0, 0, W, H);
+  if (platforms) {
+    // 足場
+    ctx.fillStyle = '#6ee7a8';
+    for (const p of platforms) ctx.fillRect(p.x, p.y, p.w, PLATFORM_H);
+    // キャラ（四角＋目）
+    ctx.fillStyle = '#ffd24a';
+    ctx.fillRect(player.x, player.y, PLAYER_SIZE, PLAYER_SIZE);
+    ctx.fillStyle = '#222';
+    const ex = player.x + (player.face > 0 ? 17 : 5);
+    ctx.fillRect(ex, player.y + 8, 5, 7);
+    ctx.fillRect(ex + 8, player.y + 8, 5, 7);
+  }
+  if (mode === 'play') {
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 22px sans-serif';
+    ctx.fillText(score() + ' m', 12, 30);
+    ctx.textAlign = 'right'; ctx.font = '14px sans-serif';
+    ctx.fillText('ベスト ' + best + ' m', W - 12, 28);
+  } else {
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, H);
+    if (mode === 'title') {
+      text('ジャンプ！のぼれ！', W / 2, 240, 34, '#ffd24a');
+      text('左右に動かして足場に乗ろう', W / 2, 290, 17);
+      text('PC：← → / A D キー', W / 2, 330, 15, '#cde');
+      text('スマホ：画面の左半分・右半分をおす', W / 2, 355, 15, '#cde');
+      text('タップ / スペースでスタート', W / 2, 430, 20);
+    } else {
+      text('ゲームオーバー', W / 2, 240, 36, '#ff7a7a');
+      text(score() + ' m', W / 2, 300, 40);
+      text('ベスト ' + best + ' m', W / 2, 340, 18, '#cde');
+      text('タップ / スペースでもう一度', W / 2, 430, 20);
+    }
+  }
+}
+
+// ゲームループ：毎フレーム、update と draw をくり返す
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min((now - last) / 1000, 0.033); // 1フレームの時間は上限をつける
+  last = now;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+
+// ============ 5. 操作 ============
+function pointerDir(e) {
+  const r = canvas.getBoundingClientRect();
+  return (e.clientX - r.left) < r.width / 2 ? -1 : 1;
+}
+canvas.addEventListener('pointerdown', e => {
+  if (mode !== 'play') { startGame(); return; }
+  dir = pointerDir(e);
+});
+canvas.addEventListener('pointermove', e => { if (dir && mode === 'play') dir = pointerDir(e); });
+window.addEventListener('pointerup', () => { dir = 0; });
+window.addEventListener('pointercancel', () => { dir = 0; });
+window.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if (e.key === ' ' && mode !== 'play') startGame();
+  if (e.key.startsWith('Arrow') || e.key === ' ') e.preventDefault();
+});
+window.addEventListener('keyup', e => { keys[e.key] = false; });
+
+reset();
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
