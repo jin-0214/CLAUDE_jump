@@ -8,7 +8,7 @@
   html, body { margin: 0; height: 100%; background: #10131f; overflow: hidden; }
   body { display: flex; align-items: center; justify-content: center; }
   /* 縦長の画面を、ウィンドウに収まる最大サイズで表示する */
-  canvas { height: 100vh; max-width: 100vw; aspect-ratio: 9 / 16; touch-action: none; background: #1b2540; }
+  canvas { width: min(100vw, 100vh * 9 / 16); aspect-ratio: 9 / 16; touch-action: none; background: #1b2540; }
 </style>
 </head>
 <body>
@@ -18,7 +18,11 @@
 const W = 360, H = 640;              // 画面サイズ
 const GRAVITY = 1800;                // 重力（大きいほど速く落ちる）
 const JUMP_SPEED = 820;              // ジャンプの強さ
-const HOLD_MS = 150;                 // これより短い接触は「タップ（ジャンプ）」、長いと「長押し（移動）」
+// 仮想スティック（左下の移動用コントローラー）
+const STICK_X = 75, STICK_Y = H - 85;  // 中心の位置
+const STICK_R = 48;                  // 土台の半径（ここまで倒せる）
+const STICK_GRAB = 95;               // 中心からこの距離以内を触るとスティック操作になる
+const STICK_DEAD = 0.15;             // 倒し具合がこれ以下なら動かさない（0〜1）
 const JUMP_BUFFER = 0.12;            // 着地の少し前に押したジャンプも受けつける時間（秒）
 const MOVE_SPEED = 260;              // 左右の移動速度
 const PLAYER_SIZE = 30;              // キャラの大きさ
@@ -37,7 +41,9 @@ const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
 let mode = 'title';                  // title / play / over
 let player, platforms, climbed, topY, best;
-const pointers = new Map();          // いま画面に触れている指（id → 位置と押し始めの時間）
+let stickId = null;                  // スティックを触っている指のid（なければ null）
+let stickVal = 0;                    // スティックの横の倒し具合（-1〜1）
+let knobX = 0, knobY = 0;            // つまみの中心からのずれ（描画用）
 let jumpBuffer = 0;                  // ジャンプの予約が残っている時間
 const keys = {};
 try { best = Number(localStorage.getItem(BEST_KEY)) || 0; } catch (e) { best = 0; }
@@ -61,16 +67,16 @@ function fillPlatforms() {
   }
 }
 
-function startGame() { reset(); mode = 'play'; }
+function startGame() { reset(); resetStick(); mode = 'play'; }
 function score() { return Math.floor(climbed / SCORE_DIVIDER); }
 
 // ============ 3. 更新（dt = 前のフレームからの経過秒） ============
 function update(dt) {
   if (mode !== 'play') return;
-  // 左右移動（キーボード or 長押し）
-  const d = holdDir() || ((keys.ArrowRight || keys.d ? 1 : 0) - (keys.ArrowLeft || keys.a ? 1 : 0));
+  // 左右移動（スティック or キーボード）
+  const d = stickVal || ((keys.ArrowRight || keys.d ? 1 : 0) - (keys.ArrowLeft || keys.a ? 1 : 0));
   player.x += d * MOVE_SPEED * dt;
-  if (d) player.face = d;
+  if (d) player.face = d > 0 ? 1 : -1;
   // 画面の端から出たら反対側へ出てくる
   if (player.x > W) player.x = -PLAYER_SIZE;
   if (player.x < -PLAYER_SIZE) player.x = W;
@@ -149,13 +155,20 @@ function draw() {
     ctx.fillText(score() + ' m', 12, 30);
     ctx.textAlign = 'right'; ctx.font = '14px sans-serif';
     ctx.fillText('ベスト ' + best + ' m', W - 12, 28);
+    // 仮想スティック（土台とつまみ）
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.beginPath(); ctx.arc(STICK_X, STICK_Y, STICK_R, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.4)';
+    ctx.beginPath(); ctx.arc(STICK_X + knobX, STICK_Y + knobY, STICK_R * 0.5, 0, Math.PI * 2); ctx.fill();
+    ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(255,255,255,0.35)'; ctx.font = '12px sans-serif';
+    ctx.fillText('タップでジャンプ', W - 80, H - 30);
   } else {
     ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0, 0, W, H);
     if (mode === 'title') {
       text('ジャンプ！のぼれ！', W / 2, 240, 34, '#ffd24a');
       text('ジャンプで足場に乗って登ろう', W / 2, 290, 17);
-      text('スマホ：タップでジャンプ', W / 2, 325, 15, '#cde');
-      text('左半分・右半分を長押しで移動', W / 2, 350, 15, '#cde');
+      text('スマホ：左下のスティックで移動', W / 2, 325, 15, '#cde');
+      text('画面のどこかをタップでジャンプ', W / 2, 350, 15, '#cde');
       text('PC：← → / A D で移動、スペースでジャンプ', W / 2, 375, 14, '#cde');
       text('タップ / スペースでスタート', W / 2, 430, 20);
     } else {
@@ -178,31 +191,35 @@ function loop(now) {
 }
 
 // ============ 5. 操作 ============
-// 長押し中の指があれば、その位置（画面の左半分 or 右半分）から移動の向きを返す
-function holdDir() {
-  for (const p of pointers.values()) {
-    if (performance.now() - p.t0 >= HOLD_MS) return p.x < canvas.getBoundingClientRect().width / 2 ? -1 : 1;
-  }
-  return 0;
+// 画面上の指の位置を、ゲーム内の座標（W×H）に直す
+function toGame(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: (e.clientX - r.left) * W / r.width, y: (e.clientY - r.top) * H / r.height };
 }
-function localX(e) { return e.clientX - canvas.getBoundingClientRect().left; }
+// スティックを倒した位置から、つまみの位置と移動量を決める
+function moveStick(e) {
+  const g = toGame(e);
+  let dx = g.x - STICK_X, dy = g.y - STICK_Y;
+  const len = Math.hypot(dx, dy);
+  if (len > STICK_R) { dx *= STICK_R / len; dy *= STICK_R / len; }  // 土台の外へは出さない
+  knobX = dx; knobY = dy;
+  const v = dx / STICK_R;
+  stickVal = Math.abs(v) < STICK_DEAD ? 0 : v;
+}
+function resetStick() { stickId = null; stickVal = 0; knobX = knobY = 0; }
 canvas.addEventListener('pointerdown', e => {
   if (mode !== 'play') { startGame(); return; }  // スタート用のタップはジャンプにしない
-  pointers.set(e.pointerId, { x: localX(e), t0: performance.now() });
+  const g = toGame(e);
+  if (stickId === null && Math.hypot(g.x - STICK_X, g.y - STICK_Y) < STICK_GRAB) {
+    stickId = e.pointerId;                       // スティック操作の開始
+    moveStick(e);
+  } else {
+    jumpBuffer = JUMP_BUFFER;                    // それ以外のタップはジャンプ
+  }
 });
-canvas.addEventListener('pointermove', e => {
-  const p = pointers.get(e.pointerId);
-  if (p) p.x = localX(e);
-});
-// 指を離したとき：短ければタップ＝ジャンプの予約
-function release(e, canJump) {
-  const p = pointers.get(e.pointerId);
-  if (!p) return;
-  pointers.delete(e.pointerId);
-  if (canJump && mode === 'play' && performance.now() - p.t0 < HOLD_MS) jumpBuffer = JUMP_BUFFER;
-}
-window.addEventListener('pointerup', e => release(e, true));
-window.addEventListener('pointercancel', e => release(e, false));
+canvas.addEventListener('pointermove', e => { if (e.pointerId === stickId) moveStick(e); });
+window.addEventListener('pointerup', e => { if (e.pointerId === stickId) resetStick(); });
+window.addEventListener('pointercancel', e => { if (e.pointerId === stickId) resetStick(); });
 window.addEventListener('keydown', e => {
   keys[e.key] = true;
   const jumpKey = e.key === ' ' || e.key === 'ArrowUp' || e.key === 'w';
